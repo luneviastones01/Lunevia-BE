@@ -127,7 +127,7 @@ exports.getProduct = async (req, res) => {
 // POST /api/admin/products  (admin only)
 // ────────────────────────────────────────────────────────────
 exports.createProduct = async (req, res) => {
-  const { name, description, price, comparePrice, category, stock, featured, tags, weight, image, imageUrl } =
+  const { name, description, price, comparePrice, category, stone, stock, featured, tags, weight, image, imageUrl } =
     req.body;
 
   let categoryId = category;
@@ -186,6 +186,7 @@ exports.createProduct = async (req, res) => {
     price,
     comparePrice,
     category: categoryId,
+    stone: stone ? String(stone).trim() : "",
     stock: stock !== undefined ? Number(stock) : 1,
     featured: featured === "true" || featured === true,
     images,
@@ -206,7 +207,7 @@ exports.updateProduct = async (req, res) => {
 
   const allowedFields = [
     "name", "description", "price", "comparePrice",
-    "stock", "featured", "tags", "weight", "isActive",
+    "stone", "stock", "featured", "tags", "weight", "isActive",
   ];
   allowedFields.forEach((field) => {
     if (req.body[field] !== undefined) {

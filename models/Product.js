@@ -34,6 +34,11 @@ const productSchema = new mongoose.Schema(
       ref: "Category",
       required: [true, "Category is required"],
     },
+    stone: {
+      type: String,
+      trim: true,
+      default: "",
+    },
     images: [
       {
         url: { type: String, required: true },

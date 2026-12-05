@@ -25,6 +25,7 @@ const Product = require("./models/Product");
 const Category = require("./models/Category");
 const Settings = require("./models/Settings");
 const { apiLimiter } = require("./middleware/rateLimiter");
+const { adminAuth } = require("./middleware/auth");
 const { errorHandler, notFound } = require("./middleware/errorHandler");
 
 // ── Active Showcase & Catalog Routes ─────────────────────────
@@ -200,7 +201,7 @@ app.get("/api/bootstrap", async (_req, res) => {
     if (mongoose.connection.readyState !== 1) {
       return res.status(503).json({ error: "Database connecting", products: [], categories: [], homepageConfig: null });
     }
-    const [dbProducts, dbCategories, dbSettings] = await Promise.all([
+    const [dbProducts, dbCategories, dbSettings, dbStones] = await Promise.all([
       Product.find({ isActive: true })
         .populate("category", "name slug")
         .sort({ createdAt: -1 })
@@ -208,6 +209,7 @@ app.get("/api/bootstrap", async (_req, res) => {
         .lean(),
       Category.find({ isActive: true }).sort({ name: 1 }).lean(),
       Settings.findOne({ key: "homepage" }).lean(),
+      Settings.findOne({ key: "stones" }).lean(),
     ]);
 
     if (process.env.NODE_ENV === "production") {
@@ -219,10 +221,82 @@ app.get("/api/bootstrap", async (_req, res) => {
     return res.json({
       products: dbProducts || [],
       categories: dbCategories || [],
+      stones: Array.isArray(dbStones?.value) ? dbStones.value : [],
       homepageConfig: dbSettings?.value || null,
     });
   } catch {
-    return res.json({ products: [], categories: [], homepageConfig: null });
+    return res.json({ products: [], categories: [], stones: [], homepageConfig: null });
+  }
+});
+
+// Stone Categories Management (persisted in Settings key: "stones")
+const readStonesList = async () => {
+  const doc = await Settings.findOne({ key: "stones" }).lean();
+  return Array.isArray(doc?.value) ? doc.value : [];
+};
+
+const writeStonesList = async (stones) => {
+  await Settings.findOneAndUpdate(
+    { key: "stones" },
+    { $set: { value: stones } },
+    { upsert: true, new: true }
+  );
+  return stones;
+};
+
+app.get("/api/stones", async (_req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) await connectDB();
+    const stones = mongoose.connection.readyState === 1 ? await readStonesList() : [];
+    return res.json({ status: "success", data: { stones } });
+  } catch {
+    return res.json({ status: "success", data: { stones: [] } });
+  }
+});
+
+app.post("/api/stones", adminAuth, async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) await connectDB();
+    const name = String(req.body?.name || "").trim();
+    if (!name) return res.status(400).json({ status: "error", message: "Stone name is required." });
+    const stones = await readStonesList();
+    if (!stones.some((s) => s.toLowerCase() === name.toLowerCase())) {
+      stones.push(name);
+      stones.sort((a, b) => a.localeCompare(b));
+      await writeStonesList(stones);
+    }
+    return res.status(201).json({ status: "success", data: { stones } });
+  } catch (err) {
+    return res.status(500).json({ status: "error", message: err.message });
+  }
+});
+
+app.patch("/api/stones/:name", adminAuth, async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) await connectDB();
+    const oldName = decodeURIComponent(req.params.name).trim();
+    const newName = String(req.body?.name || "").trim();
+    if (!newName) return res.status(400).json({ status: "error", message: "New stone name is required." });
+    const stones = (await readStonesList()).map((s) => (s.toLowerCase() === oldName.toLowerCase() ? newName : s));
+    const uniqueStones = Array.from(new Set(stones)).sort((a, b) => a.localeCompare(b));
+    await writeStonesList(uniqueStones);
+    await Product.updateMany({ stone: oldName }, { $set: { stone: newName } });
+    return res.json({ status: "success", data: { stones: uniqueStones } });
+  } catch (err) {
+    return res.status(500).json({ status: "error", message: err.message });
+  }
+});
+
+app.delete("/api/stones/:name", adminAuth, async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1) await connectDB();
+    const target = decodeURIComponent(req.params.name).trim();
+    const stones = (await readStonesList()).filter((s) => s.toLowerCase() !== target.toLowerCase());
+    await writeStonesList(stones);
+    await Product.updateMany({ stone: target }, { $set: { stone: "" } });
+    return res.json({ status: "success", data: { stones } });
+  } catch (err) {
+    return res.status(500).json({ status: "error", message: err.message });
   }
 });
 
@@ -251,6 +325,7 @@ app.get("/sitemap.xml", async (req, res) => {
     xml += `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n`;
     xml += `  <url><loc>${baseUrl}/</loc></url>\n`;
     xml += `  <url><loc>${baseUrl}/shop</loc></url>\n`;
+    xml += `  <url><loc>${baseUrl}/shop-by-stone</loc></url>\n`;
     xml += `  <url><loc>${baseUrl}/about</loc></url>\n`;
     xml += `  <url><loc>${baseUrl}/contact</loc></url>\n`;
     xml += `  <url><loc>${baseUrl}/privacy-policy</loc></url>\n`;
@@ -322,13 +397,14 @@ if (fs.existsSync(frontendDistPath)) {
       let isNoIndex = req.path.startsWith("/catalog-admin");
 
       // Pre-fetch live database data for SSR and Hydration
-      let initialData = { products: [], categories: [], homepageConfig: null };
+      let initialData = { products: [], categories: [], stones: [], homepageConfig: null };
       if (mongoose.connection.readyState === 1) {
         try {
-          const [dbProducts, dbCategories, dbSettings] = await Promise.all([
+          const [dbProducts, dbCategories, dbSettings, dbStones] = await Promise.all([
             Product.find({ isActive: true }).populate("category", "name slug").lean(),
             Category.find({ isActive: true }).sort({ name: 1 }).lean(),
             Settings.findOne({ key: "homepage" }).lean(),
+            Settings.findOne({ key: "stones" }).lean(),
           ]);
 
           initialData.products = (dbProducts || []).map((p) => ({
@@ -337,12 +413,14 @@ if (fs.existsSync(frontendDistPath)) {
             name: p.name,
             price: p.price || 0,
             category: p.category?.name || "Product",
+            stone: p.stone || "",
             description: p.description || "",
             image: (p.images && p.images[0]?.url) || "/placeholder.svg",
             featured: Boolean(p.featured),
           }));
 
           initialData.categories = (dbCategories || []).map((c) => c.name).filter(Boolean);
+          initialData.stones = Array.isArray(dbStones?.value) ? dbStones.value : [];
           if (dbSettings?.value) {
             initialData.homepageConfig = dbSettings.value;
           }
@@ -367,6 +445,7 @@ if (fs.existsSync(frontendDistPath)) {
               name: product.name,
               price: product.price || 0,
               category: catName,
+              stone: product.stone || "",
               description: product.description || "",
               image: (product.images && product.images[0]?.url) || "/placeholder.svg",
               featured: Boolean(product.featured),
@@ -404,6 +483,9 @@ if (fs.existsSync(frontendDistPath)) {
       } else if (req.path === "/shop") {
         pageTitle = "Curated Product Catalogue | LUNÉVIA";
         pageDesc = "Browse LUNÉVIA's curated collection of natural agate slices, amethyst geodes, and rare gemstone products.";
+      } else if (req.path === "/shop-by-stone") {
+        pageTitle = "Shop by Stone | LUNÉVIA";
+        pageDesc = "Explore natural gemstones by stone type — bracelets, pyramids, bowls, and carvings crafted from each mineral.";
       } else if (req.path === "/about") {
         pageTitle = "Our Story & Geological Heritage | LUNÉVIA";
         pageDesc = "Learn about LUNÉVIA's mission, ethical sourcing practices, and the geological mastery behind our handcrafted agate collection.";
